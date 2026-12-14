@@ -21,7 +21,7 @@ public final class HostProbe {
     final ExecutorService work=Executors.newFixedThreadPool(4);
     p.ui.sync(new Runnable(){public void run(){
       p.onCreate(new Bundle());p.surfaceCreated(new SurfaceHolder());p.onResume();
-      p.cameraIp="Fixture";p.onKeyDown(3,new KeyEvent());p.onKeyUp(3,new KeyEvent());
+      p.cameraIp="Fixture";p.onKeyUp(KeyEvent.KEYCODE_MENU,new KeyEvent());p.onKeyUp(KeyEvent.KEYCODE_DPAD_CENTER,new KeyEvent());
     }});
     Thread listener=new Thread(new Runnable(){public void run(){
       try{
