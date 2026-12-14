@@ -26,7 +26,9 @@ public partial class MainWindow : Window
     private VirtualCameraManager? _camera;
     private string? _pairedIp,_pairedPath;
     private volatile bool _output;
+    private int _outputEpoch;
     private bool _ready;
+    private long _lastWindow = -1;
     private void ShowLink(string text) => _link.Text=text;
     private void ShowCamera(string text)
     {
@@ -37,7 +39,7 @@ public partial class MainWindow : Window
     {
         _previewPlaceholder.Visibility=live?Visibility.Collapsed:Visibility.Visible;
         _previewPlaceholder.Text=waiting?"Connecting…":"No preview";
-        if(!live)_metrics.Text="";
+        if(!live){_metrics.Text="";_metrics.ToolTip=null;}
     }
     private void PairHint() => _forget.IsEnabled=_active==null&&_pairedPath!=null;
     public MainWindow()
@@ -83,81 +85,153 @@ public partial class MainWindow : Window
             }
             ShowLink("Waiting for video…"+storageNotice);
             string target=path;
-            await Task.Run(()=>Pump(ip,target,storageNotice,c.Token),c.Token);
+            await StreamSession.Run(
+                (started, token) => Task.Run(() => Pump(ip, target, storageNotice, started, token), token),
+                retry =>
+                {
+                    _ready = false;
+                    _preview.Source = null;
+                    _webcam.IsEnabled = _camera != null;
+                    Signal(false, true);
+                    ShowLink($"Reconnecting to the camera… {retry}/{StreamSession.RetryLimit}");
+                }, c.Token);
             ShowLink("The camera stopped streaming.");
         }
         catch(OperationCanceledException){ShowLink(c.IsCancellationRequested?"Disconnected.":"No video received. Check that the camera is ready and on the same Wi-Fi network.");}
-        catch(UnexpectedCameraSize ex){ShowLink($"Camera sent {ex.Width} × {ex.Height}. Select 1024 × 768 on the camera.");}
+        catch(UnsupportedCameraSize ex){ShowLink($"Unsupported camera image ({ex.Size}). Select a size up to {CameraSize.MaxWidth} × {CameraSize.MaxHeight}.");}
         catch(InvalidDataException ex){ShowLink(ProtocolMessage(ex.Message,path==null));}
         catch(HttpRequestException){ShowLink("Camera not reachable. Check its address and Wi-Fi connection.");}
         catch(IOException){ShowLink("Connection lost. Reconnect to the camera.");}
         catch(Exception ex){ShowLink($"Could not read the video ({ex.GetType().Name}).");}
         finally {
-            _active=null;_connect.Content="Connect";_ip.IsEnabled=true;_pin.IsEnabled=true;PairHint();Signal(false);
+            c.Cancel();_active=null;_connect.Content="Connect";_ip.IsEnabled=true;_pin.IsEnabled=true;PairHint();Signal(false);
             _ready=false;_preview.Source=null;StopCamera();_webcam.IsEnabled=false;
         }
     }
-    private sealed class UnexpectedCameraSize(int width,int height) : IOException
-    {
-        public int Width { get; }=width;
-        public int Height { get; }=height;
-    }
-
     // CameraLink’s transport exceptions are not a public localization interface.
     // Expose actionable English UI messages, never raw exception or HTTP body text.
     private static string ProtocolMessage(string detail,bool pairing)
     {
-        if(detail.Contains("429",StringComparison.Ordinal) || detail.StartsWith("Too many attempts.",StringComparison.Ordinal))
+        if(detail.Contains("429",StringComparison.Ordinal) || detail.StartsWith("Too many attempts.",StringComparison.Ordinal) || detail.Contains("Слишком много попыток",StringComparison.Ordinal))
             return "Too many attempts. Open pairing on the camera again.";
-        if(detail.StartsWith("The saved pairing was rejected.",StringComparison.Ordinal))
+        if(detail.StartsWith("The saved pairing was rejected.",StringComparison.Ordinal) || detail.Contains("сохранённое подключение",StringComparison.Ordinal))
             return "The camera did not accept the saved pairing. Enter a new code.";
-        if(detail.StartsWith("The camera is already streaming.",StringComparison.Ordinal))
+        if(detail.StartsWith("The camera is already streaming.",StringComparison.Ordinal) || detail.Contains("уже передаёт",StringComparison.Ordinal))
             return "Another viewer is using the camera. Close it and reconnect.";
-        if(detail.StartsWith("No video from the camera.",StringComparison.Ordinal))
+        if(detail.StartsWith("No video from the camera.",StringComparison.Ordinal) || detail.Contains("не получила кадры",StringComparison.Ordinal))
             return "The camera did not capture video. Check that it is ready.";
         return pairing
             ? "Could not pair. Open pairing on the camera and enter a fresh code."
             : "Could not read the camera stream. Reconnect to try again.";
     }
-    private async Task Pump(string ip,string path,string? notice,CancellationToken cancel)
+    private sealed record Preview(BitmapSource Image, ReceiverStats Stats, bool Enabled,
+        ActiveArea? Active, bool Incompatible, long Skipped);
+
+    private async Task Pump(string ip, string path, string? notice, Action started, CancellationToken cancel)
     {
-        SharedFrameBuffer? writer=null;
-        int n=0,frameCount=0; long sampleAt=Stopwatch.GetTimestamp(),uiAt=0,nextOpen=0;
-        var bgra=new byte[W*H*4];var nv12=new byte[W*H*3/2];
-        try {
-            await CameraLink.Receive(ip,path,jpeg=>{
-                cancel.ThrowIfCancellationRequested();
-                long now=Stopwatch.GetTimestamp();
-                var decoder=new JpegBitmapDecoder(new MemoryStream(jpeg,false),BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad);
-                var frame=decoder.Frames[0];
-                if(frame.PixelWidth!=W || frame.PixelHeight!=H) throw new UnexpectedCameraSize(frame.PixelWidth,frame.PixelHeight);
-                if(_output) {
-                    if(writer==null && now>=nextOpen){writer=SharedFrameBuffer.OpenWriter();nextOpen=now+Stopwatch.Frequency/5;}
-                    if(writer!=null){
-                        if(frame.Format==PixelFormats.Bgr32 || frame.Format==PixelFormats.Bgra32)
-                            frame.CopyPixels(bgra,W*4,0);
-                        else new FormatConvertedBitmap(frame,PixelFormats.Bgr32,null,0).CopyPixels(bgra,W*4,0);
-                        Color.Nv12(bgra,nv12,W,H);
-                        writer.WriteFrame(nv12);
-                    }
-                } else if(writer!=null){writer.Dispose();writer=null;}
-                frameCount++;n++;
-                double elapsed=(now-sampleAt)/(double)Stopwatch.Frequency;
-                double fps=elapsed>=1 ? frameCount/elapsed:0;
-                if(elapsed>=1){frameCount=0;sampleAt=now;}
-                bool first=n==1;
-                if(first || now-uiAt>=Stopwatch.Frequency/10 || fps>0) {
-                    uiAt=now; frame.Freeze();
-                    Dispatcher.InvokeAsync(()=>{
-                        if(cancel.IsCancellationRequested)return;
-                        _ready=true;_preview.Source=frame;_webcam.IsEnabled=true;
-                        if(first){Signal(true);_metrics.Text="1024 × 768";ShowLink("Connected."+notice);}
-                        if(fps>0)_metrics.Text=$"1024 × 768  /  {fps:F1} fps";
-                    },System.Windows.Threading.DispatcherPriority.Background);
-                }
-            },cancel);
-        } finally {writer?.Dispose();}
+        SharedFrameBuffer? writer = null;
+        Nv12Surface? surface = null;
+        BitmapSource? current = null;
+        ActiveArea? active = null;
+        bool incompatible = false, enabled = false;
+        int epoch = -1, invalid = 0;
+        long nextOpen = 0;
+        var previews = new LatestPreview<Preview>(
+            action => Dispatcher.InvokeAsync(action, System.Windows.Threading.DispatcherPriority.Background),
+            value => ShowPreview(value, notice, cancel));
+
+        FrameResult Process(byte[] jpeg)
+        {
+            cancel.ThrowIfCancellationRequested();
+            try
+            {
+                bool first = current == null;
+                current = CameraFrame.Decode(jpeg);
+                if (first) started();
+                invalid = 0;
+            }
+            catch (Exception ex) when (ex is FileFormatException or InvalidDataException)
+            {
+                // A single corrupt image should not interrupt a call. Do not mask an invalid stream.
+                if (++invalid >= 5) throw new InvalidDataException("Repeated invalid JPEG data.", ex);
+                return FrameResult.Rejected;
+            }
+
+            active = null;
+            enabled = _output;
+            int nextEpoch = Volatile.Read(ref _outputEpoch);
+            if (!enabled || epoch != nextEpoch)
+            {
+                writer?.Dispose();
+                writer = null;
+                nextOpen = 0;
+                epoch = nextEpoch;
+                incompatible = false;
+            }
+            if (!enabled) return FrameResult.Preview;
+            long now = Stopwatch.GetTimestamp();
+            if (writer == null && now >= nextOpen)
+            {
+                writer = SharedFrameBuffer.OpenWriter();
+                nextOpen = now + Stopwatch.Frequency / 5;
+                incompatible = writer != null && (writer.Width != W || writer.Height != H ||
+                    writer.PixelFormat != SharedFrameBuffer.PixelFormatNV12);
+                if (incompatible) { writer!.Dispose(); writer = null; }
+            }
+            if (writer == null) return FrameResult.Preview;
+
+            surface ??= new Nv12Surface(new CameraSize(W, H));
+            var nv12 = CameraFrame.Convert(current, surface, out var area);
+            cancel.ThrowIfCancellationRequested();
+            if (!_output || Volatile.Read(ref _outputEpoch) != epoch) return FrameResult.Preview;
+            writer.WriteFrame(nv12);
+            active = area;
+            return FrameResult.Written;
+        }
+
+        try
+        {
+            await FramePump.Run((submit, token) => StreamSession.Network(
+                    () => CameraLink.Receive(ip, path, submit, token), token),
+                Process, stats => previews.Post(new Preview(current!, stats, enabled, active, incompatible, previews.Skipped)),
+                cancel).ConfigureAwait(false);
+        }
+        finally { writer?.Dispose(); }
     }
+
+    private void ShowPreview(Preview value, string? notice, CancellationToken cancel)
+    {
+        if (cancel.IsCancellationRequested) return;
+        var image = value.Image;
+        if (!_ready)
+        {
+            _ready = true;
+            _webcam.IsEnabled = true;
+            Signal(true);
+            ShowLink("Connected." + notice);
+        }
+        _preview.Source = image;
+        var stats = value.Stats;
+        string text = $"Source  {image.PixelWidth} × {image.PixelHeight}";
+        if (stats.Window > 0) text += $"  /  {stats.InputFps:F1} fps  /  {stats.JpegMbps:F1} Mb/s";
+        if (value.Enabled && _output)
+        {
+            text += value.Active is { } area
+                ? $"\nWebcam  {W} × {H}" + (area.Width == W && area.Height == H ? "" : $"  /  image {area.Width} × {area.Height}")
+                : value.Incompatible ? "\nUpdate the Windows camera source." : $"\nWebcam  {W} × {H}  /  waiting for a calling app…";
+        }
+        else if (image.PixelWidth != W || image.PixelHeight != H)
+            text += $"\nWebcam  {W} × {H}  /  off";
+        if (_metrics.Text == text && _lastWindow == stats.Window) return;
+        _lastWindow = stats.Window;
+        _metrics.Text = text;
+        _metrics.ToolTip = $"JPEG input: {stats.Received} frames, {stats.JpegBytes:N0} bytes\n" +
+            $"Processed: {stats.Processed} ({stats.ProcessFps:F1}/s) · Replaced before decode: {stats.Replaced} · Invalid: {stats.Rejected}\n" +
+            $"Webcam writes: {stats.Written} ({stats.WriteFps:F1}/s) · Skipped UI updates: {value.Skipped}\n" +
+            $"Processing: {stats.MeanWorkMs:F1} ms average, {stats.PeakWorkMs:F1} ms peak · Queue: {stats.PeakWaitMs:F1} ms peak\n" +
+            "Rates are measured over the last interval. Webcam writes are not the calling app’s frame rate.";
+    }
+
     private void ToggleCamera()
     {
         if(_camera!=null){StopCamera();return;}
@@ -167,14 +241,14 @@ public partial class MainWindow : Window
             return;
         }
         try {
-            _camera=new();_camera.Start();_output=true;_webcam.Content="Disable webcam";
+            _camera=new();_camera.Start();Interlocked.Increment(ref _outputEpoch);_output=true;_webcam.Content="Disable webcam";
             ShowCamera("Webcam enabled. Select Sony WiFi Webcam in your calling app.");
         }
         catch(Exception ex){StopCamera();ShowCamera($"Windows could not start the webcam (0x{ex.HResult:X8}).");}
     }
     private void StopCamera()
     {
-        _output=false;try {_camera?.Dispose();} catch {}
+        _output=false;Interlocked.Increment(ref _outputEpoch);try {_camera?.Dispose();} catch {}
         _camera=null;_webcam.Content="Enable webcam";ShowCamera("");
     }
 }

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../SonyWifiWebcam.App/CameraLink.cs" Link="CameraLink.cs" />
+    <Compile Include="../SonyWifiWebcam.App/Color.cs" Link="Color.cs" />
+    <Compile Include="../SonyWifiWebcam.App/FramePump.cs" Link="FramePump.cs" />
+    <Compile Include="../SonyWifiWebcam.App/FrameGeometry.cs" Link="FrameGeometry.cs" />
+    <Compile Include="../SonyWifiWebcam.App/StreamSession.cs" Link="StreamSession.cs" />
+  </ItemGroup>
+</Project>
