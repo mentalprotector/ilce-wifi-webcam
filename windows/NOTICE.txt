@@ -1,0 +1,1 @@
+See THIRD_PARTY_NOTICES.md. This independent beta does not require the vCamService application.
