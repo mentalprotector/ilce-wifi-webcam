@@ -21,6 +21,8 @@ public class MediaStream : MFAttributes, IMFMediaStream2, IKsControl
     public uint FpsDenominator { get; }
 
     private readonly object _lock = new();
+    private readonly object _sampleClock = new();
+    private long _lastSampleTime;
     private readonly MediaSource _source;
     private IComObject<IMFMediaEventQueue>? _queue;
     private IComObject<IMFStreamDescriptor>? _descriptor;
@@ -133,6 +135,7 @@ public class MediaStream : MFAttributes, IMFMediaStream2, IKsControl
         queue.Object.QueueEventParamVar(
             (uint)__MIDL___MIDL_itf_mfobjects_0000_0013_0001.MEStreamStarted,
             Guid.Empty, HRESULTS.S_OK, null).ThrowOnError();
+        lock (_sampleClock) _lastSampleTime = 0;
         _state = _MF_STREAM_STATE.MF_STREAM_STATE_RUNNING;
         EventProvider.LogInfo("Started");
         return HRESULTS.S_OK;
@@ -148,6 +151,8 @@ public class MediaStream : MFAttributes, IMFMediaStream2, IKsControl
             return HRESULTS.MF_E_SHUTDOWN;
         }
 
+        _state = _MF_STREAM_STATE.MF_STREAM_STATE_STOPPED;
+        _generator.Reset();
         allocator.Object.UninitializeSampleAllocator();
         queue.Object.QueueEventParamVar(
             (uint)__MIDL___MIDL_itf_mfobjects_0000_0013_0001.MEStreamStopped,
@@ -277,6 +282,8 @@ public class MediaStream : MFAttributes, IMFMediaStream2, IKsControl
     {
         try
         {
+            long duration = Math.Max(1L, 10_000_000L * Math.Max(FpsDenominator, 1u) / Math.Max(FpsNumerator, 1u));
+            long sampleTime = WaitForSampleTime(duration);
             IMFMediaEventQueue? queue;
             IMFVideoSampleAllocatorEx? allocator;
             lock (_lock)
@@ -295,8 +302,7 @@ public class MediaStream : MFAttributes, IMFMediaStream2, IKsControl
             allocator.AllocateSample(out var sample).ThrowOnError();
             using var sampleWrapper = new ComObject<IMFSample>(sample);
 
-            sample.SetSampleTime(Functions.MFGetSystemTime()).ThrowOnError();
-            long duration = FpsDenominator > 0 ? (10_000_000L * FpsDenominator / FpsNumerator) : 333333;
+            sample.SetSampleTime(sampleTime).ThrowOnError();
             sample.SetSampleDuration(duration).ThrowOnError();
 
             _generator.Generate(sampleWrapper, _format, ImageWidth, ImageHeight);
@@ -310,15 +316,27 @@ public class MediaStream : MFAttributes, IMFMediaStream2, IKsControl
                 (uint)__MIDL___MIDL_itf_mfobjects_0000_0013_0001.MEMediaSample,
                 Guid.Empty, HRESULTS.S_OK, sample).ThrowOnError();
 
-            // Release RCW refs so samples return to allocator pool
-            if (_generator.FrameCount % (NUM_ALLOCATOR_SAMPLES / 2) == 0)
-            {
-                GC.Collect();
-            }
-
             return HRESULTS.S_OK;
         }
         catch (Exception e) { EventProvider.LogError(e.ToString()); throw; }
+    }
+
+    // Pull-based readers can request hundreds of samples per second. Publish at most
+    // the advertised rate; format duration and monotonic sample times then agree.
+    private long WaitForSampleTime(long duration)
+    {
+        lock (_sampleClock)
+        {
+            long now = Functions.MFGetSystemTime();
+            while (_lastSampleTime != 0 && now < _lastSampleTime + duration &&
+                   _state == _MF_STREAM_STATE.MF_STREAM_STATE_RUNNING)
+            {
+                long remaining = _lastSampleTime + duration - now;
+                Thread.Sleep((int)Math.Clamp((remaining + 9_999) / 10_000, 1L, 50L));
+                now = Functions.MFGetSystemTime();
+            }
+            return _lastSampleTime = Math.Max(now, _lastSampleTime + 1);
+        }
     }
 
     // IMFMediaStream2

@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+using System.Diagnostics;
 using DirectN;
 using SonyWifiWebcam.Core.Services;
 using SonyWifiWebcam.VCam.Utilities;
@@ -16,7 +16,9 @@ public class FrameGenerator : IDisposable
     private bool _disposed;
     private ulong _frameCount;
     private SharedFrameBuffer? _sharedBuffer;
-    private byte[]? _rgbSource;
+    private readonly FrameContinuity _continuity = new();
+    private readonly object _frameLock = new();
+    private Func<nint, int, bool>? _readFrame;
     private int _sharedPixelFormat = SharedFrameBuffer.PixelFormatNV12;
 
     public ulong FrameCount => _frameCount;
@@ -40,6 +42,7 @@ public class FrameGenerator : IDisposable
                 config.FpsNumerator, config.FpsDenominator,
                 config.PixelFormat);
             _sharedPixelFormat = config.PixelFormat;
+            _readFrame = _sharedBuffer.TryReadFrame;
             EventProvider.LogInfo($"SharedFrameBuffer created: {config.Width}x{config.Height} " +
                 $"@ {config.FpsNumerator}/{config.FpsDenominator} fps, pixfmt={config.PixelFormat}");
         }
@@ -72,7 +75,6 @@ public class FrameGenerator : IDisposable
             }
 
             // RGB32 requested but shared memory has NV12 — fallback to green
-            // (Rare: most apps prefer NV12. Full NV12→RGB conversion could be added later.)
             return FillFallback(sample, format, width, height, frameSize);
         }
         catch (Exception e)
@@ -86,32 +88,18 @@ public class FrameGenerator : IDisposable
     /// Fast path: read NV12 from shared memory directly into allocator buffer.
     /// No per-frame cache copy — only caches on torn reads (rare).
     /// </summary>
-    private IComObject<IMFSample> DirectCopy(IComObject<IMFSample> sample, uint width, uint height, int frameSize)
+    private unsafe IComObject<IMFSample> DirectCopy(IComObject<IMFSample> sample, uint width, uint height, int frameSize)
     {
         using var buffer = sample.GetBufferByIndex(0);
 
         buffer.WithLock((scanline, length, _) =>
         {
-            bool gotFrame = false;
-
-            if (_sharedBuffer != null)
+            if (length < frameSize) throw new InvalidOperationException("The NV12 sample buffer is too small.");
+            lock (_frameLock)
             {
-                for (int retry = 0; retry < 3 && !gotFrame; retry++)
-                {
-                    gotFrame = _sharedBuffer.TryReadFrame(scanline, frameSize);
-                    if (!gotFrame && retry < 2)
-                        Thread.SpinWait(100);
-                }
-
-
-            }
-
-            if (!gotFrame)
-            {
-                FillNV12Black(scanline, width, height);
-                // If _hasLiveFrame but torn read: scanline still has data from last
-                // allocator cycle — Frame Server reuses sample buffers, so the previous
-                // frame's data is often still there. Acceptable minor glitch vs 3MB copy.
+                var ready = _continuity.Read(frameSize, _readFrame, Stopwatch.GetTimestamp());
+                if (ready != null) ready.AsSpan().CopyTo(new Span<byte>((void*)scanline, frameSize));
+                else FillNV12Black(scanline, width, height);
             }
         });
 
@@ -121,17 +109,18 @@ public class FrameGenerator : IDisposable
     }
 
     /// <summary>
-    /// Fallback for RGB32 requests — just fill green (NV12→RGB conversion not implemented).
+    /// Convert NV12 for RGB32 requests, or fill black before the first good frame.
     /// </summary>
     private IComObject<IMFSample> FillFallback(IComObject<IMFSample> sample, Guid format, uint width, uint height, int frameSize)
     {
         using var buffer = sample.GetBufferByIndex(0);
         buffer.WithLock((scanline, length, _) =>
         {
+            if (length < frameSize) throw new InvalidOperationException("The sample buffer is too small.");
             if (format == MFConstants.MFVideoFormat_NV12)
                 FillNV12Black(scanline, width, height);
             else
-                FillRgb(scanline, (int)width, (int)height);
+                lock (_frameLock) FillRgb(scanline, (int)width, (int)height);
         });
         buffer.Object.SetCurrentLength((uint)frameSize).ThrowOnError();
         _frameCount++;
@@ -142,14 +131,12 @@ public class FrameGenerator : IDisposable
     {
         int area = width * height;
         var dst = new Span<byte>((void*)target, area * 4);
-        var src = _rgbSource ??= new byte[area * 3 / 2];
-        fixed (byte* pointer = src)
+        var src = _continuity.Read(area * 3 / 2, _readFrame, Stopwatch.GetTimestamp());
+        if (src == null)
         {
-            if (_sharedBuffer?.TryReadFrame((nint)pointer, src.Length) != true)
-            {
-                dst.Clear();
-                return;
-            }
+            dst.Clear();
+            for (int i = 3; i < dst.Length; i += 4) dst[i] = 255;
+            return;
         }
         for (int y=0;y<height;y++)
         for (int x=0;x<width;x++)
@@ -173,21 +160,19 @@ public class FrameGenerator : IDisposable
         new Span<byte>(ptr + ySize, (int)uvSize).Fill(128); // UV plane
     }
 
-    private static unsafe void FillRGB32Green(nint scanline, uint width, uint height)
-    {
-        uint pixel = 0xFF00FF00; // BGRA: green
-        uint totalPixels = width * height;
-        uint* ptr = (uint*)scanline;
-        for (uint i = 0; i < totalPixels; i++)
-            ptr[i] = pixel;
-    }
+    public void Reset() { lock (_frameLock) _continuity.Reset(); }
 
     public void Dispose()
     {
         if (!_disposed)
         {
             _disposed = true;
-            _sharedBuffer?.Dispose();
+            lock (_frameLock)
+            {
+                _continuity.Reset();
+                _readFrame = null;
+                _sharedBuffer?.Dispose();
+            }
             GC.SuppressFinalize(this);
         }
     }

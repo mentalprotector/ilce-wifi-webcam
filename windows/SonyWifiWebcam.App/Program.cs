@@ -14,7 +14,7 @@ internal static class Program
     [STAThread] public static void Main()
     {
         using var mutex=new Mutex(true,@"Local\SonyWifiWebcamDesktop-b1",out bool isFirst);
-        if(!isFirst){MessageBox.Show("Sony WiFi Webcam уже открыта. Найди её на панели задач.","Sony WiFi Webcam");return;}
+        if(!isFirst){MessageBox.Show("Sony WiFi Webcam is already open. Look for it on the taskbar.","Sony WiFi Webcam");return;}
         new Application().Run(new MainWindow());
     }
 }
@@ -27,23 +27,19 @@ public partial class MainWindow : Window
     private string? _pairedIp,_pairedPath;
     private volatile bool _output;
     private bool _ready;
-    private Brush Tone(string key) => (Brush)FindResource(key);
-    private void ShowLink(string text, string tone="Muted") { _link.Text=text;_link.Foreground=Tone(tone); }
-    private void ShowCamera(string text, string tone="Muted") { _cam.Text=text;_cam.Foreground=Tone(tone); }
+    private void ShowLink(string text) => _link.Text=text;
+    private void ShowCamera(string text)
+    {
+        _cam.Text=text;
+        _cam.Visibility=string.IsNullOrEmpty(text)?Visibility.Collapsed:Visibility.Visible;
+    }
     private void Signal(bool live, bool waiting=false)
     {
-        _signalLabel.Text=live?"В ЭФИРЕ":waiting?"ПОДКЛЮЧЕНИЕ":"НЕТ СИГНАЛА";
-        _signalLabel.Foreground=_signalDot.Fill=Tone(live?"Green":waiting?"Accent":"Muted");
         _previewPlaceholder.Visibility=live?Visibility.Collapsed:Visibility.Visible;
-        _placeholderTitle.Text=waiting?"Подключаем Sony":"Ожидаем камеру";
-        if(!live)_metrics.Text="— × —  •  — к/с";
+        _previewPlaceholder.Text=waiting?"Connecting…":"No preview";
+        if(!live)_metrics.Text="";
     }
-    private void PairHint()
-    {
-        bool saved=_ip.Text.Trim()==_pairedIp&&_pairedPath!=null;
-        _pairHint.Text=saved?"Эта Sony уже запомнена. Код можно не вводить.":"Нажми Pair на Sony, чтобы получить код.";
-        _forget.IsEnabled=_active==null&&_pairedPath!=null;
-    }
+    private void PairHint() => _forget.IsEnabled=_active==null&&_pairedPath!=null;
     public MainWindow()
     {
         InitializeComponent();
@@ -53,8 +49,8 @@ public partial class MainWindow : Window
         _ip.KeyDown+=(_,e)=>{if(e.Key==System.Windows.Input.Key.Enter){if(_pairedPath!=null&&_ip.Text.Trim()==_pairedIp)Connect();else _pin.Focus();e.Handled=true;}};
         _pin.KeyDown+=(_,e)=>{if(e.Key==System.Windows.Input.Key.Enter){Connect();e.Handled=true;}};
         _ip.TextChanged+=(_,_)=>PairHint();
-        if(PairStore.Read() is {} saved){_pairedIp=saved.ip;_pairedPath=saved.path;_ip.Text=saved.ip;ShowLink("Камера сохранена.");}
-        else ShowLink("Камера не подключена.");
+        if(PairStore.Read() is {} saved){_pairedIp=saved.ip;_pairedPath=saved.path;_ip.Text=saved.ip;ShowLink("Saved camera. You can connect without a code.");}
+        else ShowLink("Open pairing on the camera, then enter its address and code.");
         PairHint();
         Loaded+=(_,_)=>{if(_pairedPath!=null)_connect.Focus();else _ip.Focus();};
         Closed+=(_,_)=>{_active?.Cancel();StopCamera();};
@@ -63,42 +59,65 @@ public partial class MainWindow : Window
     {
         _active?.Cancel();
         try {PairStore.Forget();}
-        catch { ShowLink("Не удалось удалить сохранённую привязку.","Warn");return; }
+        catch { ShowLink("Could not remove the saved pairing.");return; }
         (_pairedIp,_pairedPath)=(null,null);_pin.Clear();
-        _preview.Source=null;ShowLink("Привязка удалена из Windows.");Signal(false);PairHint();
+        _preview.Source=null;ShowLink("Pairing removed from this PC.");Signal(false);PairHint();
         _ready=false;StopCamera();
     }
     private async void Connect()
     {
         if(_active!=null){_active.Cancel();return;}
         string ip=_ip.Text.Trim(),pin=_pin.Password.Trim();
-        if(!CameraLink.IsLanIp(ip)){ShowLink("Введи локальный IP камеры, например 192.168.1.24.","Warn");_ip.Focus();return;}
+        if(!CameraLink.IsLanIp(ip)){ShowLink("Enter the camera’s local IPv4 address.");_ip.Focus();return;}
         string? path=pin.Length==0 && ip==_pairedIp?_pairedPath:null;
-        if(path==null && !CameraLink.IsCode(pin)){ShowLink("Введи шестизначный код с Sony.","Warn");_pin.Focus();return;}
+        if(path==null && !CameraLink.IsCode(pin)){ShowLink("Enter the six-digit code shown on the camera.");_pin.Focus();return;}
         _pin.Clear();_ready=false;_webcam.IsEnabled=false;_preview.Source=null;
         using var c=new CancellationTokenSource();_active=c;
-        Signal(false,true);_connect.Content="Отключить";_forget.IsEnabled=false;_ip.IsEnabled=false;_pin.IsEnabled=false;
+        Signal(false,true);_connect.Content="Disconnect";_forget.IsEnabled=false;_ip.IsEnabled=false;_pin.IsEnabled=false;
         string? storageNotice=null;
         try {
-            ShowLink(path==null?"Проверяю код…":"Подключаюсь к Sony…");
+            ShowLink(path==null?"Checking pairing code…":"Connecting to camera…");
             if(path==null) {
                 path=await CameraLink.Pair(ip,pin,c.Token);(_pairedIp,_pairedPath)=(ip,path);
-                try{PairStore.Save(ip,path);}catch{storageNotice=" Код действует в этом окне, но не удалось сохранить привязку.";}
+                try{PairStore.Save(ip,path);}catch{storageNotice=" Could not save the pairing.";}
             }
-            ShowLink("Жду первый кадр…"+storageNotice);
+            ShowLink("Waiting for video…"+storageNotice);
             string target=path;
             await Task.Run(()=>Pump(ip,target,storageNotice,c.Token),c.Token);
-            ShowLink("Поток остановлен на Sony.","Warn");
+            ShowLink("The camera stopped streaming.");
         }
-        catch(OperationCanceledException){ShowLink(c.IsCancellationRequested?"Камера отключена.":"Sony не прислала кадр. Проверь Wi-Fi и режим камеры.",c.IsCancellationRequested?"Muted":"Warn");}
-        catch(InvalidDataException ex){ShowLink(ex.Message,"Warn");}
-        catch(HttpRequestException){ShowLink("Sony недоступна. Проверь IP, Wi-Fi и приложение на камере.","Warn");}
-        catch(IOException){ShowLink("Соединение прервалось. Подключи Sony снова.","Warn");}
-        catch(Exception ex){ShowLink($"Ошибка чтения видео ({ex.GetType().Name}).","Warn");}
+        catch(OperationCanceledException){ShowLink(c.IsCancellationRequested?"Disconnected.":"No video received. Check that the camera is ready and on the same Wi-Fi network.");}
+        catch(UnexpectedCameraSize ex){ShowLink($"Camera sent {ex.Width} × {ex.Height}. Select 1024 × 768 on the camera.");}
+        catch(InvalidDataException ex){ShowLink(ProtocolMessage(ex.Message,path==null));}
+        catch(HttpRequestException){ShowLink("Camera not reachable. Check its address and Wi-Fi connection.");}
+        catch(IOException){ShowLink("Connection lost. Reconnect to the camera.");}
+        catch(Exception ex){ShowLink($"Could not read the video ({ex.GetType().Name}).");}
         finally {
-            _active=null;_connect.Content="Подключить";_ip.IsEnabled=true;_pin.IsEnabled=true;PairHint();Signal(false);
+            _active=null;_connect.Content="Connect";_ip.IsEnabled=true;_pin.IsEnabled=true;PairHint();Signal(false);
             _ready=false;_preview.Source=null;StopCamera();_webcam.IsEnabled=false;
         }
+    }
+    private sealed class UnexpectedCameraSize(int width,int height) : IOException
+    {
+        public int Width { get; }=width;
+        public int Height { get; }=height;
+    }
+
+    // CameraLink’s transport exceptions are not a public localization interface.
+    // Expose actionable English UI messages, never raw exception or HTTP body text.
+    private static string ProtocolMessage(string detail,bool pairing)
+    {
+        if(detail.Contains("429",StringComparison.Ordinal) || detail.StartsWith("Too many attempts.",StringComparison.Ordinal))
+            return "Too many attempts. Open pairing on the camera again.";
+        if(detail.StartsWith("The saved pairing was rejected.",StringComparison.Ordinal))
+            return "The camera did not accept the saved pairing. Enter a new code.";
+        if(detail.StartsWith("The camera is already streaming.",StringComparison.Ordinal))
+            return "Another viewer is using the camera. Close it and reconnect.";
+        if(detail.StartsWith("No video from the camera.",StringComparison.Ordinal))
+            return "The camera did not capture video. Check that it is ready.";
+        return pairing
+            ? "Could not pair. Open pairing on the camera and enter a fresh code."
+            : "Could not read the camera stream. Reconnect to try again.";
     }
     private async Task Pump(string ip,string path,string? notice,CancellationToken cancel)
     {
@@ -111,7 +130,7 @@ public partial class MainWindow : Window
                 long now=Stopwatch.GetTimestamp();
                 var decoder=new JpegBitmapDecoder(new MemoryStream(jpeg,false),BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad);
                 var frame=decoder.Frames[0];
-                if(frame.PixelWidth!=W || frame.PixelHeight!=H) throw new InvalidDataException($"Sony прислала {frame.PixelWidth}×{frame.PixelHeight}; выбери режим 1024×768.");
+                if(frame.PixelWidth!=W || frame.PixelHeight!=H) throw new UnexpectedCameraSize(frame.PixelWidth,frame.PixelHeight);
                 if(_output) {
                     if(writer==null && now>=nextOpen){writer=SharedFrameBuffer.OpenWriter();nextOpen=now+Stopwatch.Frequency/5;}
                     if(writer!=null){
@@ -132,8 +151,8 @@ public partial class MainWindow : Window
                     Dispatcher.InvokeAsync(()=>{
                         if(cancel.IsCancellationRequested)return;
                         _ready=true;_preview.Source=frame;_webcam.IsEnabled=true;
-                        if(first){Signal(true);_metrics.Text="1024 × 768  •  — к/с";ShowLink("Sony подключена."+notice,notice==null?"Green":"Warn");ShowCamera("Готово к включению. Микрофон выбери отдельно в звонке.");}
-                        if(fps>0)_metrics.Text=$"1024 × 768  •  {fps:F1} к/с";
+                        if(first){Signal(true);_metrics.Text="1024 × 768";ShowLink("Connected."+notice);}
+                        if(fps>0)_metrics.Text=$"1024 × 768  /  {fps:F1} fps";
                     },System.Windows.Threading.DispatcherPriority.Background);
                 }
             },cancel);
@@ -144,18 +163,18 @@ public partial class MainWindow : Window
         if(_camera!=null){StopCamera();return;}
         if(!_ready)return;
         if(!VirtualCameraManager.IsComRegistered()){
-            ShowCamera("Компонент веб-камеры не установлен. Предпросмотр работает.","Warn");
+            ShowCamera("Install the Windows camera source to use this preview in calls.");
             return;
         }
         try {
-            _camera=new();_camera.Start();_output=true;_webcam.Content="Выключить веб-камеру";
-            ShowCamera("Включена. В настройках видео выбери Sony WiFi Webcam.","Green");
+            _camera=new();_camera.Start();_output=true;_webcam.Content="Disable webcam";
+            ShowCamera("Webcam enabled. Select Sony WiFi Webcam in your calling app.");
         }
-        catch(Exception ex){StopCamera();ShowCamera($"Windows не создала веб-камеру (0x{ex.HResult:X8}).","Warn");}
+        catch(Exception ex){StopCamera();ShowCamera($"Windows could not start the webcam (0x{ex.HResult:X8}).");}
     }
     private void StopCamera()
     {
         _output=false;try {_camera?.Dispose();} catch {}
-        _camera=null;_webcam.Content="Включить веб-камеру";ShowCamera(_ready?"Веб-камера выключена.":"Сначала подключи Sony. Микрофон выбери отдельно в звонке.");
+        _camera=null;_webcam.Content="Enable webcam";ShowCamera("");
     }
 }
