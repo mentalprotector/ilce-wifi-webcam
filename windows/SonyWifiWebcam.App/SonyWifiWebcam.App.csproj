@@ -1,4 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
- <PropertyGroup><OutputType>WinExe</OutputType><UseWPF>true</UseWPF><PlatformTarget>x64</PlatformTarget></PropertyGroup>
+ <PropertyGroup><OutputType>WinExe</OutputType><UseWPF>true</UseWPF><PlatformTarget>x64</PlatformTarget><ApplicationIcon>Assets/App.ico</ApplicationIcon></PropertyGroup>
+ <ItemGroup><Resource Include="Assets/App.ico" /><Resource Include="Assets/AppMark.png" /></ItemGroup>
  <ItemGroup><ProjectReference Include="../SonyWifiWebcam.VCam/SonyWifiWebcam.VCam.csproj" /></ItemGroup>
 </Project>

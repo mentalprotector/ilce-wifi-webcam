@@ -2,7 +2,6 @@ package ilce.qualitylab;
 
 import android.app.Activity;
 import android.content.*;
-import android.graphics.*;
 import android.hardware.Camera;
 import android.net.wifi.*;
 import android.os.*;
@@ -20,7 +19,15 @@ public final class Probe extends Activity implements SurfaceHolder.Callback {
   final Handler ui=new Handler();
 
   static final String SONY="com.sony.scalar.hardware.";
-  TextView panel;
+  final LabMenu menu=new LabMenu();
+  LabOverlay panel;
+  static final Mode[] MENU_PROFILES={Profiles.byName("motion"),Profiles.DEFAULT,Profiles.byName("detail")};
+  Mode pendingMode,switchingMode;
+  String profileNote="";
+  volatile int streamingSize;
+  volatile long streamingSizeAt;
+  final java.util.List<String> focusModes=new java.util.ArrayList<String>();
+  String focusMode="";
   SurfaceHolder surface;
   WifiManager wifi;
   Camera camera;
@@ -52,7 +59,7 @@ public final class Probe extends Activity implements SurfaceHolder.Callback {
   final SecureRandom pairingRandom=new SecureRandom();
   volatile String cameraIp="",network="Starting",preview="Waiting";
   String pairingUiError="";
-  long pairingPressedAt=-1;
+
 
   static Class<?> clazz(String name)throws Exception { return Class.forName(name); }
   static Object call(Object o,String name,Class<?>[] types,Object... a)throws Exception {
@@ -69,8 +76,8 @@ public final class Probe extends Activity implements SurfaceHolder.Callback {
     FrameLayout l=new FrameLayout(this);
     SurfaceView v=new SurfaceView(this);
     l.addView(v,new FrameLayout.LayoutParams(-1,-1));
-    panel=new TextView(this);panel.setTextSize(14);panel.setTextColor(Color.WHITE);panel.setBackgroundColor(0xc0000000);
-    l.addView(panel,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));setContentView(l);
+    panel=new LabOverlay(this);
+    l.addView(panel,new FrameLayout.LayoutParams(-1,-1));setContentView(l);
     v.getHolder().setType(SurfaceHolder.SURFACE_TYPE_PUSH_BUFFERS);v.getHolder().addCallback(this);
     wifi=(WifiManager)getApplicationContext().getSystemService(Context.WIFI_SERVICE);
   }
@@ -82,7 +89,9 @@ public final class Probe extends Activity implements SurfaceHolder.Callback {
     final String token=stored?oldToken:LocalPairing.freshToken(pairingRandom);
     pairing=stored||pref.edit().putString("stream-token",token).commit()?
       new LocalPairing(token,pairingRandom,TIMER):null;
-    pairingPressedAt=-1;pairingUiError="";
+    menu.reset();pairingUiError="";profileNote="";streamingSize=0;streamingSizeAt=0;
+    pendingMode=menuProfile(pref.getString("user-profile","balanced"));
+    switchingMode=null;
     mode=Profiles.DEFAULT; movie=false; ready=false; reopening=false; pressureStop=false;
     lastClientAt=0;writingSince=0;
     Intent i=new Intent("com.android.server.DAConnectionManagerService.AppInfoReceive");
@@ -133,6 +142,56 @@ public final class Probe extends Activity implements SurfaceHolder.Callback {
       Log.i("ILCEQuality","local display format RGBA4444 selected");
     }catch(Throwable e){Log.e("ILCEQuality","local display setup failed",e);}
   }
+  String focusStatus="";
+  int focusEpoch;
+  void readFocus(){
+    focusModes.clear();focusMode="";
+    if(camera!=null)try{
+      Camera.Parameters p=camera.getParameters();
+      if(p!=null){
+        String current=p.getFocusMode();
+        focusMode=current==null?"":current;
+        focusModes.addAll(FocusControls.choices(p.getSupportedFocusModes()));
+      }
+    }catch(RuntimeException ignored){}
+  }
+  void refreshFocus(){focusEpoch++;focusStatus="";readFocus();}
+  void applyFocus(String next){
+    if(camera==null||reopening||switchingMode!=null){focusStatus="Camera not ready";return;}
+    try{
+      Camera.Parameters p=camera.getParameters();
+      if(next.equals(p.getFocusMode())){readFocus();focusStatus="";return;}
+      if(!FocusControls.choices(p.getSupportedFocusModes()).contains(next)){
+        readFocus();focusStatus="Mode not reported by Sony";return;
+      }
+      focusEpoch++;
+      if("auto".equals(p.getFocusMode()))try{camera.cancelAutoFocus();}catch(RuntimeException ignored){}
+      p.setFocusMode(next);
+      camera.setParameters(p);
+      readFocus();
+      focusStatus=next.equals(focusMode)?"":"Camera did not apply that mode";
+    }catch(RuntimeException ex){readFocus();focusStatus="Camera refused that mode";}
+  }
+  void focusOnce(){
+    if(camera==null||reopening||switchingMode!=null)return;
+    try{
+      if(!"auto".equals(camera.getParameters().getFocusMode())){
+        focusStatus="Select AF-S first";return;
+      }
+      final Camera current=camera;
+      final int epoch=++focusEpoch;
+      current.cancelAutoFocus();
+      focusStatus="Focusing...";
+      current.autoFocus(new Camera.AutoFocusCallback(){
+        public void onAutoFocus(final boolean success,Camera sender){
+          ui.post(new Runnable(){public void run(){
+            if(current==camera&&epoch==focusEpoch)
+              focusStatus=success?"AF-S acquired":"AF-S did not acquire";
+          }});
+        }
+      });
+    }catch(RuntimeException ex){focusStatus="AF-S unavailable";}
+  }
   void openCamera(){
     if(cameraEx!=null || surface==null || !active)return;
     try{
@@ -141,7 +200,7 @@ public final class Probe extends Activity implements SurfaceHolder.Callback {
       movie=false;reopening=false;
       camera=(Camera)invoke(cameraEx,"getNormalCamera");
       camera.setPreviewDisplay(surface);camera.startPreview();
-      applyProfile(Profiles.DEFAULT);
+      applyProfile(Profiles.DEFAULT);refreshFocus();
     }catch(Throwable t){preview="Preview: "+problem(t);closeCamera();}
   }
   void applyProfile(Mode next)throws Exception{
@@ -207,7 +266,7 @@ public final class Probe extends Activity implements SurfaceHolder.Callback {
                 cameraEx=args[0];movie=nextMode.movie;
                 camera=(Camera)Probe.invoke(cameraEx,"getNormalCamera");
                 if(expired.get()){preview="Restart Quality Lab";return;}
-                applyProfile(nextMode);
+                applyProfile(nextMode);refreshFocus();
               }catch(Throwable e){error[0]="Reopen failed";preview="Restart Quality Lab";closeSequence();}
               finally{done.countDown();}
             }});
@@ -228,6 +287,7 @@ public final class Probe extends Activity implements SurfaceHolder.Callback {
     capture=null;
   }
   void closeCamera(){
+    focusEpoch++;focusStatus="";focusMode="";focusModes.clear();
     stopStream();closeSequence();reopening=false;
     if(camera!=null){try{camera.stopPreview();}catch(Throwable ignored){}camera=null;}
     if(cameraEx!=null){try{invoke(cameraEx,"release");}catch(Throwable ignored){}cameraEx=null;}
@@ -438,6 +498,7 @@ public final class Probe extends Activity implements SurfaceHolder.Callback {
           try{own.write(out,slot,previous);}
           finally{writingSince=0;}
           lastClientAt=SystemClock.elapsedRealtime();previous=lastClientAt-start;
+          streamingSize=(slot.width<<16)|slot.height;streamingSizeAt=lastClientAt;
           own.sent(slot,previous);
           if(own.pressureStopped()){pressureStop=true;preview="Wi-Fi load: stopped";}
         }finally{own.release(slot);}
@@ -496,6 +557,156 @@ public final class Probe extends Activity implements SurfaceHolder.Callback {
       Log.i("ILCEWebcam",need?"Sony sleep guard requested":"Sony sleep timer restored");
     }catch(Throwable e){Log.w("ILCEWebcam","Sony sleep guard unavailable",e);}
   }
+  static Mode menuProfile(String name){
+    for(Mode p:MENU_PROFILES)if(p.name.equals(name))return p;
+    return Profiles.DEFAULT;
+  }
+  static String profileLabel(Mode p){
+    if("motion".equals(p.name))return "Motion";
+    if("detail".equals(p.name))return "Detail";
+    if(p==Profiles.DEFAULT)return "Balanced";
+    return p.name;
+  }
+  String inputSize(){
+    int data=streamingSize;
+    if(data!=0&&liveClient!=null&&TIMER.now()-streamingSizeAt<3000)
+      return (data>>>16)+" x "+(data&65535);
+    return "";
+  }
+  void queueProfile(Mode next){
+    if(switchingMode!=null){profileNote="Wait for the profile check";return;}
+    if(next==mode){pendingMode=null;profileNote="";saveProfile(next);return;}
+    pendingMode=next;profileNote="";
+    maybeApplyPending();
+  }
+  void saveProfile(Mode next){
+    if(!getSharedPreferences("private-webcam",MODE_PRIVATE).edit().putString("user-profile",next.name).commit())
+      profileNote="Applied for this session; could not save";
+  }
+  void maybeApplyPending(){
+    final Mode next=pendingMode;
+    if(next==null||switchingMode!=null||!active||cameraEx==null||reopening||!ready||capture!=null)return;
+    if(next==mode){pendingMode=null;return;}
+    if(next.movie!=movie){pendingMode=null;profileNote="Restart app before changing this mode";return;}
+    if(!busy.compareAndSet(false,true))return;
+    final Mode previous=mode;
+    final long generation=session;
+    final String beforeFocus=focusMode;
+    pendingMode=null;switchingMode=next;
+    new Thread(new Runnable(){public void run(){
+      boolean validated=false,restored=false;
+      FrameStream trial=null;
+      try{
+        if(selectMode(next,generation)==null&&active&&session==generation){
+          trial=new FrameStream(next,TIMER);capture=trial;
+          int good=0;
+          long seen=0,end=TIMER.now()+2800;
+          while(good<3&&trial.active()&&generation==session){
+            long remaining=end-TIMER.now();if(remaining<=0)break;
+            FrameStream.Slot slot=trial.take(seen,remaining);
+            if(slot==null)break;
+            try{
+              seen=slot.seq;
+              if(slot.width!=next.w||slot.height!=next.h)break;
+              good++;
+            }finally{trial.release(slot);}
+          }
+          validated=good==3;
+        }
+      }catch(InterruptedException ignored){}
+      finally{
+        if(trial!=null){trial.close();if(capture==trial)capture=null;}
+        if(!validated&&active&&session==generation&&!reopening)try{
+          restored=selectMode(previous,generation)==null;
+          if(!restored)restored=selectMode(Profiles.DEFAULT,generation)==null;
+        }catch(InterruptedException ignored){}
+        final boolean success=validated, fallbackOk=restored;
+        ui.post(new Runnable(){public void run(){
+          busy.set(false);
+          if(!active||session!=generation)return;
+          switchingMode=null;
+          readFocus();
+          if(success){
+            profileNote=!beforeFocus.equals(focusMode)?"Profile applied; focus mode changed":
+              "manual".equals(focusMode)?"Profile applied; check manual focus":"Profile applied";
+            saveProfile(next);
+          }else profileNote=fallbackOk?"Profile unavailable; previous stream restored":"Profile unavailable; restart app";
+          repaint();
+        }});
+      }
+    }},"local-profile").start();
+  }
+
+  String viewState(){
+    if(linkKib>0||switchingMode!=null)return "Checking";
+    if(liveClient!=null)return "Connected";
+    if(capture!=null)return "Checking";
+    if(cameraIp.length()==0)return "Wi-Fi";
+    return ready?"Ready":"Starting";
+  }
+  String previewStatusLine(){
+    String state=viewState();
+    if("Connected".equals(state)||"Ready".equals(state)){
+      String size=inputSize();
+      return profileLabel(mode)+(size.length()>0?"  |  "+size:"");
+    }
+    if("Wi-Fi".equals(state))return network;
+    if("Starting".equals(state))return preview;
+    return "Checking preview";
+  }
+  String currentPairing(){
+    LocalPairing gate=pairing;
+    LocalPairing.Display code=gate==null?null:gate.display();
+    if(pairingUiError.length()>0)return pairingUiError;
+    if(code!=null&&code.code!=null)return "Code   "+code.code+"   ("+code.seconds+" s)";
+    if(code!=null&&code.locked)return "Too many tries. Show a new code.";
+    return code!=null&&code.paired?"PC paired":"Show a code to pair a PC";
+  }
+  String tabTitle(){
+    if(menu.tab==LabMenu.CONNECT)return cameraIp.length()==0?"Camera connection":"Camera IP   "+cameraIp;
+    if(menu.tab==LabMenu.FOCUS)return FocusControls.label(focusMode);
+    return "Active: "+profileLabel(mode);
+  }
+  String tabSubtitle(){
+    if(menu.tab==LabMenu.CONNECT)return cameraIp.length()==0?network:currentPairing();
+    if(menu.tab==LabMenu.FOCUS){
+      if(focusStatus.length()>0)return focusStatus;
+      if("manual".equals(focusMode))return "Turn the lens ring; check preview";
+      if(!focusModes.contains("manual"))return "Sony did not list MF in this session";
+      return "Select a mode, or run AF-S once";
+    }
+    if(switchingMode!=null)return "Checking "+profileLabel(switchingMode)+"...";
+    if(pendingMode!=null)return "Pending: "+profileLabel(pendingMode);
+    String geometry=inputSize();
+    if(!geometry.isEmpty())return "Received from Sony: "+geometry;
+    return "FPS targets, not guaranteed rates";
+  }
+  int visibleRows(){
+    if(menu.tab==LabMenu.FOCUS)return focusModes.size()+("auto".equals(focusMode)?1:0);
+    return 3;
+  }
+  String rowLabel(int row){
+    if(menu.tab==LabMenu.CONNECT)return new String[]{"Show pairing code","Forget paired PCs...","Exit webcam..."}[row];
+    if(menu.tab==LabMenu.STREAM){
+      Mode p=MENU_PROFILES[row];
+      return profileLabel(p)+"   "+p.fps+" fps / "+p.cap+" KiB";
+    }
+    return row==focusModes.size()?"Focus once (AF-S)":FocusControls.label(focusModes.get(row));
+  }
+  boolean rowActive(int row){
+    if(menu.tab==LabMenu.STREAM)return mode==MENU_PROFILES[row];
+    return menu.tab==LabMenu.FOCUS&&row<focusModes.size()&&focusMode.equals(focusModes.get(row));
+  }
+  String menuFooter(){
+    if(menu.tab==LabMenu.STREAM){
+      if(pendingMode!=null)return "Close PC preview to apply; select current to cancel";
+      if(profileNote.length()>0)return profileNote;
+      return "Motion: lower data   |   Detail: larger JPEGs";
+    }
+    if(menu.tab==LabMenu.FOCUS&&"manual".equals(focusMode))return "MENU hides settings to check the full preview";
+    return "MENU / BACK: preview";
+  }
+  void repaint(){if(panel!=null){menu.clamp(visibleRows());panel.invalidate();}}
   final Runnable render=new Runnable(){public void run(){if(!active)return;
     long now=SystemClock.elapsedRealtime();
     Socket p=liveClient;long since=writingSince;
@@ -503,62 +714,80 @@ public final class Probe extends Activity implements SurfaceHolder.Callback {
     LocalPairing gate=pairing;
     LocalPairing.Display code=gate==null?null:gate.display();
     keepSonyAwake(capture!=null || (code!=null&&code.code!=null) || (lastClientAt>0&&now-lastClientAt<12000));
-    boolean ready=cameraIp.length()>0;
-    String state=linkKib>0?"LINK":liveClient!=null?"LIVE":capture!=null?"CHECK":ready?(Probe.this.ready?"READY":"WAIT"):"WI-FI";
-    String how=pairingUiError.length()>0?pairingUiError:
-      code!=null&&code.code!=null?"CODE: "+code.code+"  ("+code.seconds+"s)":
-      code!=null&&code.locked?"Too many tries. Press Center for new code.":
-      code!=null&&code.paired?"PAIRED  |  Center: new code":"Center: show pairing code";
-    Mode m=mode;
-    String label="ILCE QUALITY LAB  |  "+state+"\n"+
-      (linkKib>0?"Synthetic "+linkKib+" KiB / no video":pressureStop?"High load: stream stopped":Probe.this.ready?m.name+"  "+m.w+"x"+(m.h==0?"Auto":String.valueOf(m.h))+"  /  "+m.fps+" fps target":preview)
-      +(ready?"\nIP: "+cameraIp+"\n"+how:"\n"+network)
-      +"\nHold Center: forget PCs  |  DEL: exit";
-    if(!label.equals(panel.getText().toString()))panel.setText(label);
+    maybeApplyPending();
+    repaint();
     ui.postDelayed(this,450);
   }};
-  boolean isExit(KeyEvent e){
-    if(e.getKeyCode()==KeyEvent.KEYCODE_BACK||e.getKeyCode()==KeyEvent.KEYCODE_MENU)return true;
-    try{Class<?> k=clazz("com.sony.scalar.sysutil.ScalarInput");return e.getScanCode()==k.getField("ISV_KEY_DELETE").getInt(null)||e.getScanCode()==k.getField("ISV_KEY_SK2").getInt(null);}catch(Throwable ignored){return false;}
-  }
-  boolean isPairKey(KeyEvent e){
+  static final int LEFT=1,RIGHT=2,UP=3,DOWN=4,CENTER=5,BACK=6,MENU=7,DELETE=8;
+  int keyAction(int k,KeyEvent e){
     int scan=e.getScanCode();
-    return e.getKeyCode()==KeyEvent.KEYCODE_DPAD_CENTER||e.getKeyCode()==KeyEvent.KEYCODE_ENTER||
-      scan==232||scan==520; // Sony ScalarInput.ISV_KEY_ENTER and ISV_KEY_FN.
+    if(k==KeyEvent.KEYCODE_DPAD_LEFT)return LEFT;
+    if(k==KeyEvent.KEYCODE_DPAD_RIGHT)return RIGHT;
+    if(k==KeyEvent.KEYCODE_DPAD_UP)return UP;
+    if(k==KeyEvent.KEYCODE_DPAD_DOWN)return DOWN;
+    if(k==KeyEvent.KEYCODE_DPAD_CENTER||k==KeyEvent.KEYCODE_ENTER)return CENTER;
+    if(k==KeyEvent.KEYCODE_BACK)return BACK;
+    if(k==KeyEvent.KEYCODE_MENU)return MENU;
+    if(k==KeyEvent.KEYCODE_DEL)return DELETE;
+    if(scan==0)return 0;
+    try{
+      Class<?> c=clazz("com.sony.scalar.sysutil.ScalarInput");
+      String[] fields={"ISV_KEY_LEFT","ISV_KEY_RIGHT","ISV_KEY_UP","ISV_KEY_DOWN","ISV_KEY_ENTER","ISV_KEY_SK2","ISV_KEY_MENU","ISV_KEY_DELETE"};
+      for(int i=0;i<fields.length;i++)try{
+        if(c.getField(fields[i]).getInt(null)==scan)return i+1;
+      }catch(Exception ignored){}
+    }catch(Throwable ignored){}
+    return scan==232||scan==520?CENTER:0;
   }
   public boolean onKeyDown(int k,KeyEvent e){
-    if(isExit(e))return true;
-    if(isPairKey(e)){
-      if(e.getRepeatCount()==0)pairingPressedAt=SystemClock.elapsedRealtime();
-      return true;
-    }
-    return super.onKeyDown(k,e);
+    return keyAction(k,e)!=0||super.onKeyDown(k,e);
   }
   public boolean onKeyUp(int k,KeyEvent e){
-    if(isExit(e)){
-      finish();
-      startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-      return true;
+    final int action=keyAction(k,e);
+    if(action==0)return super.onKeyUp(k,e);
+    if(!active||e.isCanceled())return true;
+    if(!menu.shown&&action!=MENU)return true;
+    if(action==BACK)menu.back();
+    else if(action==MENU)menu.toggle();
+    else if(action==DELETE){if(menu.confirm==LabMenu.NONE)menu.ask(LabMenu.EXIT);}
+    else if(action==LEFT||action==RIGHT)menu.tabs(action==LEFT?-1:1);
+    else if(action==UP||action==DOWN)menu.steps(action==UP?-1:1,visibleRows());
+    else if(action==CENTER)chooseRow();
+    repaint();
+    return true;
+  }
+  void chooseRow(){
+    if(menu.confirm!=LabMenu.NONE){
+      int choice=menu.accept();
+      if(choice==LabMenu.EXIT){
+        finish();
+        startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+      }else if(choice==LabMenu.FORGET)showPairing(true);
+      return;
     }
-    if(isPairKey(e)){
-      long start=pairingPressedAt;pairingPressedAt=-1;
-      if(start>=0&&!e.isCanceled()&&active&&pairing!=null&&cameraIp.length()>0){
-        pairingUiError="";
-        if(SystemClock.elapsedRealtime()-start>=1500){
-          String token=LocalPairing.freshToken(pairingRandom);
-          if(!getSharedPreferences("private-webcam",MODE_PRIVATE).edit().putString("stream-token",token).commit()){
-            pairingUiError="Could not revoke access; try again";
-            return true;
-          }
-          pairing.replaceToken(token);
-          stopStream();closeClients();
-        }
-        pairing.open();
-        ui.removeCallbacks(render);ui.post(render);
+    if(!menu.shown)return;
+    final int row=menu.row;
+    if(menu.tab==LabMenu.CONNECT){
+      if(row==0)showPairing(false);
+      if(row==1)menu.ask(LabMenu.FORGET);
+      if(row==2)menu.ask(LabMenu.EXIT);
+    }else if(menu.tab==LabMenu.FOCUS){
+      if(row<focusModes.size())applyFocus(focusModes.get(row));
+      else if("auto".equals(focusMode))focusOnce();
+    }else if(row<MENU_PROFILES.length)queueProfile(MENU_PROFILES[row]);
+  }
+  void showPairing(boolean forget){
+    if(pairing==null||cameraIp.length()==0){pairingUiError="Connect camera to saved router Wi-Fi";return;}
+    pairingUiError="";
+    if(forget){
+      String token=LocalPairing.freshToken(pairingRandom);
+      if(!getSharedPreferences("private-webcam",MODE_PRIVATE).edit().putString("stream-token",token).commit()){
+        pairingUiError="Could not revoke access; try again";return;
       }
-      return true;
+      pairing.replaceToken(token);
+      stopStream();closeClients();
     }
-    return super.onKeyUp(k,e);
+    pairing.open();
   }
   void closeClients(){
     synchronized(clients){for(Socket p:clients)try{p.close();}catch(IOException ignored){}}
@@ -566,7 +795,7 @@ public final class Probe extends Activity implements SurfaceHolder.Callback {
   protected void onPause(){
     active=false;session++;stopStream();ui.removeCallbacks(watchWifi);ui.removeCallbacks(render);
     try{if(server!=null)server.close();}catch(IOException ignored){}server=null;
-    LocalPairing gate=pairing;pairing=null;cameraIp="";pairingPressedAt=-1;
+    LocalPairing gate=pairing;pairing=null;cameraIp="";pendingMode=null;switchingMode=null;
     if(gate!=null)gate.close();
     closeClients();
     keepSonyAwake(false);

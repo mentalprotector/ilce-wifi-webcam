@@ -4,6 +4,46 @@ These classes are intentionally excluded from the Android build. No vendor binar
 from pathlib import Path
 
 CLASS_FILES = {
+    "android.graphics.Typeface": """public class Typeface {
+        public final int style;private Typeface(int s){style=s;}
+        public static final Typeface DEFAULT=new Typeface(java.awt.Font.PLAIN);
+        public static final Typeface DEFAULT_BOLD=new Typeface(java.awt.Font.BOLD);
+    }""",
+    "android.graphics.Paint": """public class Paint {
+        public static final int ANTI_ALIAS_FLAG=1;
+        public int color;float size=16;Typeface face=Typeface.DEFAULT;
+        public Paint(int flags){} public void setColor(int n){color=n;}
+        public void setTextSize(float n){size=n;}public void setTypeface(Typeface t){face=t;}
+        public java.awt.Font font(){return new java.awt.Font("SansSerif",face.style,Math.round(size));}
+        public float measureText(String s){return (float)font().getStringBounds(s,new java.awt.font.FontRenderContext(null,true,true)).getWidth();}
+        public int breakText(String s,boolean forward,float max,float[] widths){
+           int i=0;while(i<s.length()&&measureText(s.substring(0,i+1))<=max)i++;return i;
+        }
+    }""",
+    "android.graphics.Canvas": """public class Canvas {
+        final java.awt.Graphics2D g;java.awt.geom.AffineTransform initial;
+        public void drawIcon(java.awt.image.BufferedImage im,int x,int y,int w,int h){g.drawImage(im,x,y,w,h,null);}
+        public Canvas(java.awt.Graphics2D g){this.g=g;g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING,java.awt.RenderingHints.VALUE_ANTIALIAS_ON);}
+        public void save(){initial=g.getTransform();}public void restore(){g.setTransform(initial);}
+        public void scale(float x,float y){g.scale(x,y);}
+        public void drawRect(float x,float y,float x2,float y2,Paint p){g.setColor(new java.awt.Color(p.color,true));g.fill(new java.awt.geom.Rectangle2D.Float(x,y,x2-x,y2-y));}
+        public void drawText(String s,float x,float y,Paint p){g.setColor(new java.awt.Color(p.color,true));g.setFont(p.font());g.drawString(s,x,y);}
+    }""",
+    "android.view.View": """public class View {
+        public View(Object context){}public int getWidth(){return 480;}public int getHeight(){return 320;}
+        public void invalidate(){}protected void onDraw(android.graphics.Canvas c){}
+    }""",
+    "android.graphics.drawable.Drawable": """public class Drawable {
+       int x,y,w,h; java.awt.image.BufferedImage image;
+       public Drawable(){try{image=javax.imageio.ImageIO.read(new java.io.File("camera/res/drawable/ic_launcher.png"));}
+         catch(java.io.IOException e){throw new AssertionError(e);}}
+       public void setBounds(int l,int t,int r,int b){x=l;y=t;w=r-l;h=b-t;}
+       public void draw(android.graphics.Canvas c){c.drawIcon(image,x,y,w,h);}
+    }""",
+    "android.content.res.Resources": """public class Resources {
+       public int getIdentifier(String name,String type,String pkg){return "ic_launcher".equals(name)?1:0;}
+       public android.graphics.drawable.Drawable getDrawable(int n){return new android.graphics.drawable.Drawable();}
+    }""",
     "android.graphics.Color": "public class Color {public static final int WHITE=-1;}",
     "android.os.Bundle": "public class Bundle {}",
     "android.os.SystemClock": """public class SystemClock {
@@ -57,13 +97,13 @@ CLASS_FILES = {
     }""",
     "android.content.SharedPreferences": """public class SharedPreferences {
         public class Editor {
-            String pending;
-            public Editor putString(String k,String v){pending=v;return this;}
-            public boolean commit(){token=pending;return true;}
+            final java.util.Map<String,String> pending=new java.util.HashMap<>();
+            public Editor putString(String k,String v){pending.put(k,v);return this;}
+            public boolean commit(){values.putAll(pending);return true;}
         }
-        String token;
+        final java.util.Map<String,String> values=new java.util.concurrent.ConcurrentHashMap<>();
         public Editor edit(){return new Editor();}
-        public String getString(String k,String d){return token==null?d:token;}
+        public String getString(String k,String d){String v=values.get(k);return v==null?d:v;}
     }""",
     "android.content.Context": """public class Context {
         public static final String WIFI_SERVICE="wifi";
@@ -73,6 +113,7 @@ CLASS_FILES = {
         public SharedPreferences getSharedPreferences(String name,int flags){return preferences;}
         public Context getApplicationContext(){return this;}
         public String getPackageName(){return "ilce.qualitylab";}
+        public android.content.res.Resources getResources(){return new android.content.res.Resources();}
         public ComponentName getComponentName(){return new ComponentName();}
     }""",
     "android.app.Activity": """
@@ -96,12 +137,29 @@ CLASS_FILES = {
     """,
     "android.hardware.Camera": """public class Camera {
        public static volatile int previews;
+       private String mode="auto";
+       public boolean refused, awaitCallback, noManual;
+       public int triggerCount;
+       public AutoFocusCallback pending;
+       public interface AutoFocusCallback {void onAutoFocus(boolean ok,Camera camera);}
+       public static final class Parameters {
+         private String mode;
+         private final boolean noManual;
+         Parameters(String mode,boolean missing){this.mode=mode;noManual=missing;}
+         public String getFocusMode(){return mode;}
+         public java.util.List<String> getSupportedFocusModes(){return noManual?java.util.Arrays.asList("auto","continuous-picture"):java.util.Arrays.asList("auto","manual","continuous-picture");}
+         public void setFocusMode(String next){mode=next;}
+       }
+       public Parameters getParameters(){return new Parameters(mode,noManual);}
+       public void setParameters(Parameters p){if(!refused)mode=p.mode;}
+       public void cancelAutoFocus(){}
+       public void autoFocus(AutoFocusCallback cb){triggerCount++;if(awaitCallback)pending=cb;else cb.onAutoFocus(true,this);}
        public void setPreviewDisplay(android.view.SurfaceHolder s){}
        public void startPreview(){previews++;}
        public void stopPreview(){previews--;}
     }""",
     "android.view.KeyEvent": """public class KeyEvent {
-       public static final int KEYCODE_BACK=1,KEYCODE_MENU=2,KEYCODE_DPAD_CENTER=3,KEYCODE_ENTER=4;
+       public static final int KEYCODE_BACK=1,KEYCODE_MENU=2,KEYCODE_DPAD_CENTER=3,KEYCODE_ENTER=4,KEYCODE_DPAD_LEFT=21,KEYCODE_DPAD_RIGHT=22,KEYCODE_DPAD_UP=19,KEYCODE_DPAD_DOWN=20,KEYCODE_DEL=67;
        public int getScanCode(){return 0;}public int getKeyCode(){return KEYCODE_DPAD_CENTER;}
        public int getRepeatCount(){return 0;}public boolean isCanceled(){return false;}
     }""",
@@ -174,7 +232,7 @@ CLASS_FILES = {
          }
          public static final AtomicInteger created=new AtomicInteger(), released=new AtomicInteger(),
              openCount=new AtomicInteger(), closedCount=new AtomicInteger();
-         public static volatile int counter;
+         public static volatile int counter, rejectCap;
          public static final class Frame {
            final byte[] payload;boolean closed;
            Frame(byte[] b){payload=b;created.incrementAndGet();}
@@ -196,7 +254,7 @@ CLASS_FILES = {
            if(o.v.get("PREVIEW_FRAME_FORMAT")!=256||o.v.get("max")!=1||
                 o.v.get("JPEG_COMPRESS_MAX_SIZE")>64)throw new AssertionError("Bad profile");
            int w=o.v.get("w"),h=o.v.get("h");
-           if(w>1024){unsupported=true;return;} // a negative fixture, NOT Sony evidence
+           if(w>1024||o.v.get("JPEG_COMPRESS_MAX_SIZE")==rejectCap){unsupported=true;return;} // a negative fixture, NOT Sony evidence
            if(h==0)h=ex.movie?576:w==1024?680:640;
            frames=new byte[4][];
            for(int i=0;i<frames.length;i++){

@@ -11,13 +11,15 @@ OUT=$(cd "$OUT" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT HUP INT TERM
 mkdir -p "$tmp/classes" "$tmp/test" "$tmp/dex"
-java -jar "$ECJ_JAR" -1.7 -proc:none -d "$tmp/test" src/ilce/qualitylab/LocalPairing.java src/ilce/qualitylab/Profiles.java src/ilce/qualitylab/FrameStream.java src/ilce/qualitylab/CapturePacer.java src/ilce/qualitylab/Jpeg.java src/ilce/qualitylab/LinkPattern.java test/ilce/qualitylab/*.java
+java -jar "$ECJ_JAR" -1.7 -proc:none -d "$tmp/test" src/ilce/qualitylab/LocalPairing.java src/ilce/qualitylab/Profiles.java src/ilce/qualitylab/FrameStream.java src/ilce/qualitylab/CapturePacer.java src/ilce/qualitylab/Jpeg.java src/ilce/qualitylab/LinkPattern.java src/ilce/qualitylab/FocusControls.java src/ilce/qualitylab/LabMenu.java test/ilce/qualitylab/*.java
 java -cp "$tmp/test" ilce.qualitylab.LocalPairingTest
+java -cp "$tmp/test" ilce.qualitylab.FocusControlsTest
 java -Djava.awt.headless=true -Xmx48m -cp "$tmp/test" ilce.qualitylab.PipelineTest
 java -jar "$ECJ_JAR" -1.7 -proc:none -bootclasspath "$ANDROID_JAR" -d "$tmp/classes" src/ilce/qualitylab/*.java
 (cd "$tmp/classes" && zip -q -r "$tmp/classes.jar" ilce)
 java -cp "$R8_JAR" com.android.tools.r8.D8 --min-api 10 --lib "$ANDROID_JAR" --output "$tmp/dex" "$tmp/classes.jar"
-"$AAPT2" link -I "$ANDROID_JAR" --manifest AndroidManifest.xml -o "$tmp/base.apk"
+"$AAPT2" compile --dir res -o "$tmp/resources.zip"
+"$AAPT2" link -I "$ANDROID_JAR" --manifest AndroidManifest.xml -o "$tmp/base.apk" "$tmp/resources.zip"
 unsigned="$OUT/ILCE-Quality-Lab-unsigned.apk"
 cp "$tmp/base.apk" "$unsigned"
 (cd "$tmp/dex" && zip -q "$unsigned" classes.dex)

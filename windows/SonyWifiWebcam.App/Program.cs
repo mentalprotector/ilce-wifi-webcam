@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows.Interop;
 using System.Net.Http;
 using System.Windows;
 using System.Windows.Controls;
@@ -35,34 +37,87 @@ public partial class MainWindow : Window
         _cam.Text=text;
         _cam.Visibility=string.IsNullOrEmpty(text)?Visibility.Collapsed:Visibility.Visible;
     }
+    private bool _autoCloseSetup;
+
     private void Signal(bool live, bool waiting=false)
     {
-        _previewPlaceholder.Visibility=live?Visibility.Collapsed:Visibility.Visible;
-        _previewPlaceholder.Text=waiting?"Connecting…":"No preview";
-        if(!live){_metrics.Text="";_metrics.ToolTip=null;}
+        _emptyState.Visibility = live ? Visibility.Collapsed : Visibility.Visible;
+        _connect.Style = (Style)FindResource(live || waiting ? "ControlButton" : "Primary");
+        _deviceState.Text = live ? "Live from camera" : waiting ? "Connecting" : "No signal";
+        _signalDot.Fill = (Brush)FindResource(live || waiting ? "Accent" : "Inactive");
+        _previewPlaceholder.Text = waiting ? "Waiting for camera" : _pairedPath != null ? "Camera is offline" : "Connect your Sony";
+        _emptyHint.Text = waiting ? "Video will appear as soon as the camera starts streaming."
+            : _pairedPath != null ? "Reconnect to your saved Sony camera." : "Open pairing on the Sony to get its address and code.";
+        RefreshSetup();
+        if (!live) { _metrics.Text = ""; _metrics.ToolTip = null; }
     }
-    private void PairHint() => _forget.IsEnabled=_active==null&&_pairedPath!=null;
-    public MainWindow()
+
+    private void RefreshSetup()
+    {
+        _quickConnect.Visibility = _setup.Visibility == Visibility.Collapsed && _active == null
+            ? Visibility.Visible : Visibility.Collapsed;
+        _quickConnect.Content = _pairedPath != null ? "Connect camera" : "Set up camera";
+        _setupHint.Text = _pairedPath != null ? "A saved camera can connect without a code."
+            : "Enter the address and pairing code shown on the Sony.";
+    }
+
+    private void SetSetup(bool open)
+    {
+        _setup.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        System.Windows.Automation.AutomationProperties.SetHelpText(_setupButton,
+            open ? "Hide the connection panel." : "Show the connection panel.");
+        RefreshSetup();
+    }
+
+    private void PairHint() => _forget.IsEnabled = _active == null && _pairedPath != null;
+    public MainWindow() : this(true) { }
+
+    internal MainWindow(bool loadPairing)
     {
         InitializeComponent();
+        SourceInitialized += (_, _) => UseDarkCaption();
+        _setupButton.Click += (_, _) =>
+        {
+            bool open = _setup.Visibility != Visibility.Visible;
+            SetSetup(open);
+            if (open && _ip.IsEnabled) _ip.Focus();
+        };
+        _quickConnect.Click += (_, _) =>
+        {
+            if (_pairedPath == null) { SetSetup(true); _ip.Focus(); }
+            else Connect();
+        };
         _connect.Click+=(_,_)=>Connect();
         _webcam.Click+=(_,_)=>ToggleCamera();
         _forget.Click+=(_,_)=>Forget();
         _ip.KeyDown+=(_,e)=>{if(e.Key==System.Windows.Input.Key.Enter){if(_pairedPath!=null&&_ip.Text.Trim()==_pairedIp)Connect();else _pin.Focus();e.Handled=true;}};
         _pin.KeyDown+=(_,e)=>{if(e.Key==System.Windows.Input.Key.Enter){Connect();e.Handled=true;}};
         _ip.TextChanged+=(_,_)=>PairHint();
-        if(PairStore.Read() is {} saved){_pairedIp=saved.ip;_pairedPath=saved.path;_ip.Text=saved.ip;ShowLink("Saved camera. You can connect without a code.");}
+        if(loadPairing && PairStore.Read() is {} saved){_pairedIp=saved.ip;_pairedPath=saved.path;_ip.Text=saved.ip;ShowLink("Saved camera. You can connect without a code.");}
         else ShowLink("Open pairing on the camera, then enter its address and code.");
         PairHint();
-        Loaded+=(_,_)=>{if(_pairedPath!=null)_connect.Focus();else _ip.Focus();};
+        SetSetup(_pairedPath == null);
+        Signal(false);
+        Loaded += (_, _) => { if (_pairedPath != null) _quickConnect.Focus(); else _ip.Focus(); };
         Closed+=(_,_)=>{_active?.Cancel();StopCamera();};
     }
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(nint window, int attribute, ref int enabled, int size);
+
+    private void UseDarkCaption()
+    {
+        var handle = new WindowInteropHelper(this).Handle;
+        int enabled = 1;
+        if (handle != 0 && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 18985))
+            _ = DwmSetWindowAttribute(handle, 20, ref enabled, sizeof(int));
+    }
+
     private void Forget()
     {
         _active?.Cancel();
         try {PairStore.Forget();}
         catch { ShowLink("Could not remove the saved pairing.");return; }
-        (_pairedIp,_pairedPath)=(null,null);_pin.Clear();
+        (_pairedIp,_pairedPath)=(null,null);_pin.Clear();SetSetup(true);
         _preview.Source=null;ShowLink("Pairing removed from this PC.");Signal(false);PairHint();
         _ready=false;StopCamera();
     }
@@ -72,9 +127,9 @@ public partial class MainWindow : Window
         string ip=_ip.Text.Trim(),pin=_pin.Password.Trim();
         if(!CameraLink.IsLanIp(ip)){ShowLink("Enter the camera’s local IPv4 address.");_ip.Focus();return;}
         string? path=pin.Length==0 && ip==_pairedIp?_pairedPath:null;
-        if(path==null && !CameraLink.IsCode(pin)){ShowLink("Enter the six-digit code shown on the camera.");_pin.Focus();return;}
+        if(path==null && !CameraLink.IsCode(pin)){ShowLink("Enter the six-digit code shown on the camera.");SetSetup(true);_pin.Focus();return;}
         _pin.Clear();_ready=false;_webcam.IsEnabled=false;_preview.Source=null;
-        using var c=new CancellationTokenSource();_active=c;
+        using var c=new CancellationTokenSource();_active=c;_autoCloseSetup=true;
         Signal(false,true);_connect.Content="Disconnect";_forget.IsEnabled=false;_ip.IsEnabled=false;_pin.IsEnabled=false;
         string? storageNotice=null;
         try {
@@ -99,7 +154,7 @@ public partial class MainWindow : Window
         }
         catch(OperationCanceledException){ShowLink(c.IsCancellationRequested?"Disconnected.":"No video received. Check that the camera is ready and on the same Wi-Fi network.");}
         catch(UnsupportedCameraSize ex){ShowLink($"Unsupported camera image ({ex.Size}). Select a size up to {CameraSize.MaxWidth} × {CameraSize.MaxHeight}.");}
-        catch(InvalidDataException ex){ShowLink(ProtocolMessage(ex.Message,path==null));}
+        catch(InvalidDataException ex){ShowLink(ProtocolMessage(ex.Message,path==null));SetSetup(true);}
         catch(HttpRequestException){ShowLink("Camera not reachable. Check its address and Wi-Fi connection.");}
         catch(IOException){ShowLink("Connection lost. Reconnect to the camera.");}
         catch(Exception ex){ShowLink($"Could not read the video ({ex.GetType().Name}).");}
@@ -208,6 +263,7 @@ public partial class MainWindow : Window
             _ready = true;
             _webcam.IsEnabled = true;
             Signal(true);
+            if (_autoCloseSetup) { bool moveFocus = _setup.IsKeyboardFocusWithin; SetSetup(false); _autoCloseSetup = false; if (moveFocus) _webcam.Focus(); }
             ShowLink("Connected." + notice);
         }
         _preview.Source = image;

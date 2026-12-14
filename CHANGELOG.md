@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.0-beta.2
+
+- Start on the Sony live preview with logo, Ready / Connected, and a MENU hint.
+- Add Wi-Fi, camera-reported focus modes, and pending Motion / Balanced / Detail profiles.
+- Rename the Sony app to ILCE WiFi Webcam and add a shared launcher icon.
+- Redesign the Windows receiver around a large preview and collapsible connection settings. The virtual-camera component is unchanged.
+- Refresh the English and Russian setup guides.
+
+
 ## 0.10.0-beta.1
 
 - Camera capture and Wi-Fi stream tuned for better cadence at 1024 × 768.

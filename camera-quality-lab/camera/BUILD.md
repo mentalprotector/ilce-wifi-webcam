@@ -1,16 +1,16 @@
-# Rebuild or audit ILCE Quality Lab 0.10-lab.1
+# Rebuild or audit ILCE WiFi Webcam 0.10 Beta 2
 
-This tree targets Android **API 10** (2.3.x), not Android version 10. Run commands from the archive root on Linux. Only camera/src and the manifest enter the APK. The application uses the stock Sony classes reflectively: no Sony library or firmware is included. This camera-side prerelease is based on the project's [beta camera code](https://github.com/mentalprotector/ilce-wifi-webcam).
+This tree targets Android **API 10** (2.3.x), not Android version 10. Run commands from the archive root on Linux. The APK contains the compiled camera source, manifest, and launcher resources. The application uses the stock Sony classes reflectively: no Sony library or firmware is included. This camera-side prerelease is based on the project's [beta camera code](https://github.com/mentalprotector/ilce-wifi-webcam).
 
 ## Provenance of the ready package
 
-- App id: ilce.qualitylab, versionCode 1, versionName 0.10-lab.1. Independent lab certificate, not the previous beta's key.
-- Signed APK: **34a61ae0e103914e2027a44c3dacfe54c2a3d41077d4d6fca9205dba8fa2d40e** (33,185 bytes).
-- DEX: **6a489d2fcea06619884b01ab4cec7997f65ad634bdecf38c76255128e31e421c** (035).
+- App id: ilce.qualitylab, versionCode 6, versionName 0.10-lab.6. Same signing certificate as the 0.10 Beta 1 Quality Lab app.
+- Signed APK: **8fd9929000686dfd8a493e2b9f358e07c7880300d189acd440eb0d1c896ea1d8** (49,808 bytes).
+- DEX: **8ebbeea1f6b1354db0d82fed887ae2894556a1fe47e43619856e8679a4f92b34** (035).
 - Lab signing certificate SHA-256: **23b90cc05ec73ca1833250447aed72078e0a1e877c0795c7a07fdbd19b312162**.
 - Android apksig verified v1 and v2 from min API 10. This verifies package structure and signature, not acceptance by a specific Sony firmware.
 
-The source ZIP has no APK, private key, passwords or Android SDK binaries. A local rebuild signed with a different key will not update an installed lab package. Use your own unrelated lab identity for local work; if needed remove **only** the old lab package after saving any measurements. Do not remove the working beta. Never bundle signing material.
+The source ZIP has no APK, private key, passwords or Android SDK binaries. A local rebuild signed with a different key cannot upgrade the installed release. Use your own signing identity for development on a separate test setup. Never bundle signing material.
 
 ## Toolchain used
 
@@ -48,6 +48,7 @@ Use an RSA lab identity and a v1 signature for legacy Android. The verifier scri
 These commands exercise the sender and parser, not the actual sensor, Wi-Fi driver, virtual camera or Android runtime:
 
     python3 -S -B -m unittest discover -v -s build-helpers
+    python3 -B build-helpers/test-menu.py "$ECJ_JAR"
     sh build-helpers/model.sh > flow.csv
     sh build-helpers/model.sh 32 | python3 -B build-helpers/summarize_flow.py > synthetic-flow.json
     python3 -B build-helpers/host_integration.py --ecj "$ECJ_JAR" --diagnose

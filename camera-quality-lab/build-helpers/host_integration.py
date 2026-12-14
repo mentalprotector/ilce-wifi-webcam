@@ -46,7 +46,7 @@ def run(args):
         subprocess.run(["java", "-jar", args.ecj, "-1.8", "-proc:none", "-warn:none",
                         "-d", str(classes), *map(str, sources)], check=True)
         host = subprocess.Popen(["java", "-Djava.awt.headless=true", "-XX:+UseSerialGC", "-Xlog:all=warning:stderr", "-Xmx32m" if args.extended else "-Xmx96m",
-                                 "-cp", str(classes), "ilce.qualitylab.HostProbe"],
+                                 "-cp", str(classes), "ilce.qualitylab.HostProbe"], cwd=ROOT,
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         try:
             hello = host.stdout.readline().strip().split()
