@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>ILCE Quality Lab • neutral test chart</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box}html,body{height:100%;margin:0;overflow:hidden;background:#fff;color:#232323;font:14px/1.35 system-ui}
+body{display:grid;place-items:center}
+svg{display:block;width:96vmin;height:96vmin;position:absolute;inset:0;margin:auto}
+aside{position:absolute;left:2vmin;bottom:2vmin;max-width:22vw;font-size:clamp(10px,1.15vw,15px)}
+@media(max-aspect-ratio:3/2){aside{display:none}}
+@media print{aside{display:none}svg{width:180mm;height:180mm}}
+</style></head>
+<body>
+<svg viewBox="0 0 1000 1000" role="img" aria-label="Black square with a tilted edge, round aspect marks and bar targets">
+<defs>
+<pattern id="a" width="12" height="12" patternUnits="userSpaceOnUse"><rect width="6" height="12"/></pattern>
+<pattern id="b" width="8" height="8" patternUnits="userSpaceOnUse"><rect width="4" height="8"/></pattern>
+<pattern id="c" width="6" height="6" patternUnits="userSpaceOnUse"><rect width="3" height="6"/></pattern>
+<pattern id="d" width="4" height="4" patternUnits="userSpaceOnUse"><rect width="2" height="4"/></pattern>
+</defs>
+<rect width="1000" height="1000" fill="#fff"/>
+<rect x="100" y="100" width="800" height="800"/>
+<rect x="125" y="125" width="750" height="750" fill="#fff"/>
+<g fill="none" stroke="#000" stroke-width="8">
+<circle cx="256" cy="256" r="87"/><circle cx="744" cy="256" r="87"/>
+<circle cx="256" cy="744" r="87"/><circle cx="744" cy="744" r="87"/>
+</g>
+<path d="M398 370H484L516 630H398Z"/>
+<rect x="360" y="685" width="60" height="100" fill="url(#a)"/>
+<rect x="432" y="685" width="60" height="100" fill="url(#b)"/>
+<rect x="504" y="685" width="60" height="100" fill="url(#c)"/>
+<rect x="576" y="685" width="60" height="100" fill="url(#d)"/>
+</svg>
+<aside>Full screen (F11) or print. Point the lens perpendicular to the square, centered and level. The outer black frame should cover about 60% of the camera picture height. Focus once, then keep focus and lighting constant. A print avoids screen moiré.</aside>
+</body></html>

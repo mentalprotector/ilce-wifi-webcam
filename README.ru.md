@@ -1,31 +1,28 @@
-# Sony α5000 как веб-камера по Wi-Fi
+# Sony α5000 Wi-Fi Webcam
 
 [English](README.md) · **Русский**
 
 Подключай свою Sony α5000 (ILCE-5000) как веб-камеру к ПК через Wi-Fi.
 
-**Текущий результат: 1024 × 768, в среднем 17 кадров/с.**
+**0.10 Beta:** 1024 × 768. На проверенной α5000 приложение показало **23 кадра/с при 8,3 Мбит/с**. В 0.9 средний результат был около **17 кадров/с**. Это замер на одной связке камеры и сети, а не гарантированная скорость. Нативные 1280 × 720 пока не подтверждены.
 
-## Что понадобится
+## Что изменилось
 
-- [Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE) ([скачать](https://github.com/ma1co/Sony-PMCA-RE/releases/latest)): устанавливает APK на камеру по USB.
-- [OpenMemories: Tweak](https://github.com/ma1co/OpenMemories-Tweak) ([скачать](https://github.com/ma1co/OpenMemories-Tweak/releases/latest)): рекомендуется, чтобы камера оставалась подключённой к Wi-Fi.
-- [Файлы беты](https://github.com/mentalprotector/ilce-wifi-webcam/releases/tag/v0.9.0-beta.1): `ILCE-WiFi-Pair-v0.9.apk` для Sony и ZIP для Windows.
-- Windows 11 x64 (22H2 или новее) и [.NET Desktop Runtime 10 x64](https://dotnet.microsoft.com/en-us/download/dotnet/10.0#runtime-desktop-10.0).
-- Заряженный аккумулятор, USB-кабель с передачей данных и доверенная локальная сеть. Камера подключается к Wi-Fi 2,4 ГГц, ПК может быть подключён к тому же роутеру по кабелю или Wi-Fi.
+- Передача стала быстрее. Если отрисовка не успевает, приложение берёт свежий кадр вместо накопившейся очереди старых.
+- Интерфейс Windows проще, английский по умолчанию. Видны фактические разрешение, FPS и битрейт входящего потока. Пропорции кадра сохраняются.
+- Исправлено зависание виртуальной камеры Windows из-за заполнения пула кадров. Компонент корректно описывает формат кадра для Windows и при кратком сбое чтения удерживает последнее изображение вместо чёрного кадра.
 
-## Как подключить
+## Установка
 
-1. **Установи APK.** Подключи Sony по USB. В Sony-PMCA-RE открой **Install app**, выбери `ILCE-WiFi-Pair-v0.9.apk` и нажми **Install selected app**. Если камера не определяется, попробуй **Setup → USB Connection → Mass Storage**. При ошибке `505 — Low battery for install` заряди аккумулятор и повтори установку.
-2. **Подключи Sony к Wi-Fi.** Сохрани свою сеть в **Wireless → Access Point Set.**. Чтобы камера держала подключение, установи OpenMemories: Tweak через PMCA и включи **Developer → Enable Wifi**. ADB и Telnet не нужны.
-3. **Подготовь Windows.** Распакуй ZIP целиком. Один раз запусти `Install camera.cmd` и подтверди запрос Windows. После этого запускай `App/SonyWifiWebcam.App.exe` обычным способом.
-4. **Свяжи камеру с ПК.** На Sony открой **ILCE WiFi Pair** и нажми центр колеса. В приложении Windows введи IP **без `:8080`** и шестизначный код с экрана камеры, затем нажми **Подключить**. Код живёт 90 секунд. Если истёк, снова нажми центр колеса.
-5. **Включи веб-камеру.** Когда появится превью, нажми **Включить веб-камеру** и выбери **Sony WiFi Webcam** в настройках видео своего приложения. Микрофон выбери отдельно. Не закрывай оба приложения во время работы. При повторном подключении код не нужен, если адрес и привязка не менялись.
+1. Скачай APK и ZIP для Windows x64 из [0.10 Beta](https://github.com/mentalprotector/ilce-wifi-webcam/releases/tag/v0.10.0-beta.1). Нужна Windows 11 x64 (22H2 или новее) и [.NET Desktop Runtime 10 x64](https://dotnet.microsoft.com/en-us/download/dotnet/10.0#runtime-desktop-10.0).
+2. На заряженной Sony сохрани сеть через **Wireless → Access Point Set.** Для постоянного Wi-Fi рекомендую [OpenMemories: Tweak](https://github.com/ma1co/OpenMemories-Tweak) → **Developer → Enable Wifi**. ADB и Telnet не нужны.
+3. Подключи Sony по USB, открой [Sony-PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE) ([версия для Windows](https://github.com/ma1co/Sony-PMCA-RE/releases/latest)), выбери **Install app → Open apk…** и установи `ILCE-Quality-Lab-0.10-Beta.apk`. Если Sony не видна, переключи её в **Setup → USB Connection → Mass Storage**. При ошибке **505 / Low battery for install** заряди аккумулятор.
+4. Распакуй Windows ZIP целиком. Закрой старый приёмник и приложения, которые используют его камеру. Запусти **Install camera.cmd**, подтверди запрос Windows, затем запусти **App/SonyWifiWebcam.App.exe** обычным способом. Если старый компонент занят, перезапусти Windows и запусти установщик до запуска приложений с камерой.
+5. На Sony открой **ILCE Quality Lab**, а не старое **ILCE WiFi Pair**, и нажми центр колеса. В приложении Windows введи IP **без `:8080`** и шестизначный код с Sony. Код действует 90 секунд. После появления превью нажми **Enable webcam** и выбери **Sony WiFi Webcam** в приложении для созвонов. Микрофон выбери отдельно.
 
 ## Питание и охлаждение
 
-- Для долгих созвонов используй питание от розетки через совместимую **обманку аккумулятора NP-FW50 с подходящим стабилизированным блоком питания**, например [Sony AC-PW20](https://www.sony.co.uk/electronics/support/e-mount-body-ilce-5000-series/ilce-5000l/specifications).
-- Следи за температурой и оставляй вокруг камеры место для воздуха. При предупреждении о перегреве останови поток, выключи камеру и [дай ей остыть](https://helpguide.sony.net/gbmig/44879441/v1/en/contents/TP0000226799.html). Не отключай температурную защиту.
-- Используй доверенную локалку: поток не шифруется. Не пробрасывай порт 8080 в интернет.
+- Для долгих созвонов используй совместимую **обманку NP-FW50 с регулируемым сетевым блоком питания**. Не закрывай камеру. Если появилось предупреждение о перегреве, выключи её и [дай остыть](https://helpguide.sony.net/gbmig/44879441/v1/en/contents/TP0000226799.html).
+- Используй доверенную локальную сеть. Sony подключается по Wi-Fi 2,4 ГГц, ПК может быть в той же сети по кабелю. Поток не зашифрован, не открывай его порт в интернет.
 
-[Сборка APK](camera/BUILD.md) · [Сборка для Windows](windows/README.md) · [Сторонние компоненты](THIRD_PARTY_NOTICES.md)
+[Сборка APK](camera-quality-lab/camera/BUILD.md) · [Сборка Windows](windows/README.md) · [Компоненты сторонних разработчиков](THIRD_PARTY_NOTICES.md)

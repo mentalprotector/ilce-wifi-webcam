@@ -80,7 +80,11 @@ public class MediaStream : MFAttributes, IMFMediaStream2, IKsControl
             nv12Type.SetGUID(MFConstants.MF_MT_MAJOR_TYPE, MFConstants.MFMediaType_Video).ThrowOnError();
             nv12Type.SetGUID(MFConstants.MF_MT_SUBTYPE, MFConstants.MFVideoFormat_NV12).ThrowOnError();
             nv12Type.SetSize(MFConstants.MF_MT_FRAME_SIZE, ImageWidth, ImageHeight);
-            nv12Type.SetUINT32(MFConstants.MF_MT_DEFAULT_STRIDE, ImageWidth * 3 / 2).ThrowOnError();
+            nv12Type.SetUINT32(MFConstants.MF_MT_DEFAULT_STRIDE, ImageWidth).ThrowOnError();
+            nv12Type.SetUINT32(MFConstants.MF_MT_SAMPLE_SIZE, ImageWidth * ImageHeight * 3 / 2).ThrowOnError();
+            nv12Type.SetUINT32(MFConstants.MF_MT_FIXED_SIZE_SAMPLES, 1).ThrowOnError();
+            nv12Type.SetUINT32(MFConstants.MF_MT_YUV_MATRIX, (uint)_MFVideoTransferMatrix.MFVideoTransferMatrix_BT601).ThrowOnError();
+            nv12Type.SetUINT32(MFConstants.MF_MT_VIDEO_NOMINAL_RANGE, (uint)_MFNominalRange.MFNominalRange_16_235).ThrowOnError();
             nv12Type.SetUINT32(MFConstants.MF_MT_INTERLACE_MODE, (uint)_MFVideoInterlaceMode.MFVideoInterlace_Progressive).ThrowOnError();
             nv12Type.SetUINT32(MFConstants.MF_MT_ALL_SAMPLES_INDEPENDENT, 1).ThrowOnError();
             nv12Type.SetRatio(MFConstants.MF_MT_FRAME_RATE, FpsNumerator, FpsDenominator);
@@ -298,7 +302,6 @@ public class MediaStream : MFAttributes, IMFMediaStream2, IKsControl
             // ComObject.Dispose() calls Marshal.ReleaseComObject deterministically,
             // so the RCW ref is released at end of this method. Frame Server holds
             // its own AddRef'd reference — sample returns to pool when FS finishes.
-            // No periodic GC.Collect needed.
             allocator.AllocateSample(out var sample).ThrowOnError();
             using var sampleWrapper = new ComObject<IMFSample>(sample);
 
@@ -315,6 +318,11 @@ public class MediaStream : MFAttributes, IMFMediaStream2, IKsControl
             queue.QueueEventParamUnk(
                 (uint)__MIDL___MIDL_itf_mfobjects_0000_0013_0001.MEMediaSample,
                 Guid.Empty, HRESULTS.S_OK, sample).ThrowOnError();
+
+            // Frame Server stops allocating after 30 samples when managed interop
+            // wrappers are allowed to linger. Restore beta's bounded reclamation.
+            if (_generator.FrameCount % (NUM_ALLOCATOR_SAMPLES / 2) == 0)
+                GC.Collect();
 
             return HRESULTS.S_OK;
         }
